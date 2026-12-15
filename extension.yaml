@@ -1,0 +1,7 @@
+Id: MetadataMixer_9ca7c288-7378-4d89-ac66-c6c8aa38a9c9
+Name: 资料数据组合器
+Author: Local
+Version: 1.0.0
+Module: MetadataMixer.dll
+Type: MetadataProvider
+Icon: icon.png
