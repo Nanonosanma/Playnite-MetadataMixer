@@ -1,7 +1,14 @@
 Id: MetadataMixer_9ca7c288-7378-4d89-ac66-c6c8aa38a9c9
 Name: 资料数据组合器
-Author: Local
+Author: Nanonosanma
 Version: 1.0.0
 Module: MetadataMixer.dll
 Type: MetadataProvider
 Icon: icon.png
+Links:
+    - Name: GitHub
+      Url: https://github.com/Nanonosanma/Playnite-MetadataMixer
+    - Name: Issues
+      Url: https://github.com/Nanonosanma/Playnite-MetadataMixer/issues
+    - Name: Releases
+      Url: https://github.com/Nanonosanma/Playnite-MetadataMixer/releases

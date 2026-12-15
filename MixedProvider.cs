@@ -15,6 +15,7 @@ namespace MetadataMixer
         private readonly Dictionary<F, Guid> routes = new Dictionary<F, Guid>();
         private readonly Dictionary<Guid, OnDemandMetadataProvider> opened = new Dictionary<Guid, OnDemandMetadataProvider>();
         private readonly Dictionary<F, object> cache = new Dictionary<F, object>();
+        private readonly HashSet<Guid> timedOut = new HashSet<Guid>();
         private readonly HashSet<string> warnings = new HashSet<string>();
         private readonly Action<string> notify;
         private readonly object sync = new object();
@@ -80,7 +81,7 @@ namespace MetadataMixer
                             if (links == null) canceled = true;
                             vndbId = NexusSelection.GetId(links);
                         }
-                        catch (Exception error) { Report(source, "Links", error); }
+                        catch (Exception error) { Report(source, "Links", error, args); }
                         if (routes.ContainsKey(F.Links) && routes[F.Links] == id) cache[F.Links] = links;
                         if (vndbId == null && !canceled)
                             warnings.Add("未能确认 VNDB 编号，已跳过 VNDB Nexus，避免匹配到其他作品。");
@@ -91,10 +92,9 @@ namespace MetadataMixer
                 opened[id] = provider;
                 return provider;
             }
-            catch (OperationCanceledException) { canceled = true; }
             catch (Exception e)
             {
-                Report(source, "初始化", e);
+                Report(source, "初始化", e, args);
                 if (paired && id == SourcesCatalog.Classic)
                     warnings.Add("未获得 VNDB 编号，本次不会自动匹配 VNDB Nexus。可在组合器中单独选择 VNDB Nexus。");
             }
@@ -102,12 +102,19 @@ namespace MetadataMixer
             return null;
         }
 
-        private void Report(MetadataPlugin source, string stage, Exception error)
+        private void Report(MetadataPlugin source, string stage, Exception error, GetMetadataFieldArgs args)
         {
-            if (error.GetBaseException() is OperationCanceledException) { canceled = true; return; }
+            // A provider may cancel its own HTTP request on timeout. Only the host token cancels the entire download.
+            if (args.CancelToken.IsCancellationRequested) { canceled = true; return; }
+            var cause = error.GetBaseException();
             string label = SourcesCatalog.Label(source.Id, source);
-            MixerPlugin.Log.Warn("[MetadataMixer] " + label + " / " + stage + " / " + error.GetBaseException().GetType().Name);
-            if (paired && source.Id == SourcesCatalog.Nexus && stage == "初始化")
+            MixerPlugin.Log.Warn("[MetadataMixer] " + label + " / " + stage + " / " + cause.GetType().Name);
+            if (cause is OperationCanceledException || cause is TimeoutException || error is OperationCanceledException)
+            {
+                timedOut.Add(source.Id);
+                warnings.Add(label + " 请求超时或被该来源取消，已跳过该来源的剩余字段。");
+            }
+            else if (paired && source.Id == SourcesCatalog.Nexus && stage == "初始化")
                 warnings.Add("VNDB Nexus 按编号联动失败，已跳过该来源。请检查网络和插件版本，或将其设为唯一的 VNDB 来源。");
             else warnings.Add(label + " 获取部分资料失败，已保留原值。请检查网络和该插件的设置。");
         }
@@ -117,12 +124,13 @@ namespace MetadataMixer
             lock (sync)
             {
                 Guid id;
-                if (disposed || canceled || args.CancelToken.IsCancellationRequested || !routes.TryGetValue(field, out id))
+                if (args.CancelToken.IsCancellationRequested) canceled = true;
+                if (disposed || canceled || !routes.TryGetValue(field, out id))
                     return default(T);
                 object cached;
                 if (cache.TryGetValue(field, out cached)) return cached == null ? default(T) : (T)cached;
                 var provider = Open(id, args);
-                if (provider == null || canceled || args.CancelToken.IsCancellationRequested) return default(T);
+                if (provider == null || canceled || timedOut.Contains(id) || args.CancelToken.IsCancellationRequested) return default(T);
                 // Opening PlayniteVndb may already have populated Links for the shared selection.
                 if (cache.TryGetValue(field, out cached)) return cached == null ? default(T) : (T)cached;
                 T value = default(T);
@@ -131,7 +139,7 @@ namespace MetadataMixer
                     var available = provider.AvailableFields;
                     if (available == null || available.Contains(field)) value = read(provider);
                 }
-                catch (Exception e) { Report(sources[id], field.ToString(), e); }
+                catch (Exception e) { Report(sources[id], field.ToString(), e, args); }
                 cache[field] = value;
                 return value;
             }
