@@ -82,6 +82,11 @@ class Sample : OnDemandMetadataProvider
     public override void Dispose() { ++Disposed; }
 }
 
+class TimedOutSample : Sample
+{
+    public override string GetName(GetMetadataFieldArgs a) => throw new AggregateException(new TaskCanceledException());
+}
+
 namespace VNDBNexus
 {
     class VNDBNexusMetadataProvider : Sample
@@ -194,6 +199,34 @@ class Tests
             Check(p.GetIcon(a)?.Path == "file.png" && p.GetLinks(a) == null, "persisted alternate source and skipped links");
             Check(p.GetCoverImage(a)?.Path == "v17.png", "link sharing even if Links are skipped");
         }
+        // A provider's own cancellation must not stop an unrelated source or prompt again.
+        int alerts = Host.Alerts.Count;
+        int nexusCalls = nexus.Calls;
+        classic.Build = x => { throw new TaskCanceledException(); };
+        using (var p = saved.GetMetadataProvider(request))
+        {
+            Check(p.GetName(a) == null && p.GetCoverImage(a) == null && nexus.Calls == nexusCalls &&
+                p.GetIcon(a)?.Path == "file.png", "provider startup timeout skips only the failed source and its dependent lookup");
+        }
+        Check(Host.Alerts.Count == alerts + 1, "provider timeout shows one warning");
+        classic.Build = x => new TimedOutSample();
+        using (var p = saved.GetMetadataProvider(request))
+            Check(p.GetName(a) == null && p.GetDescription(a) == null && p.GetIcon(a)?.Path == "file.png" &&
+                p.GetCoverImage(a)?.Path == "v17.png", "wrapped field timeout preserves independent data and a verified VNDB ID");
+        using (var stop = new CancellationTokenSource())
+        {
+            var during = new GetMetadataFieldArgs();
+            typeof(GetMetadataFieldArgs).GetProperty("CancelToken").GetSetMethod(true).Invoke(during, new object[] {stop.Token});
+            alerts = Host.Alerts.Count;
+            classic.Build = x => { stop.Cancel(); throw new OperationCanceledException(stop.Token); };
+            using (var p = saved.GetMetadataProvider(request))
+            {
+                p.GetName(during);
+                Check(p.GetIcon(a) == null, "host cancellation stops independent providers too");
+            }
+            Check(Host.Alerts.Count == alerts, "host cancellation is silent");
+        }
+        classic.Build = x => main;
         Host.Plugins.Remove(other);
         using (var p = saved.GetMetadataProvider(request))
             Check(p.GetIcon(a) == null && p.GetName(a) == "Example", "missing plugin isolated");
